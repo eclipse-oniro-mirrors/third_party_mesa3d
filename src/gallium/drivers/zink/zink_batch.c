@@ -14,6 +14,7 @@
 #endif
 
 #define MAX_VIEW_COUNT 500
+static const unsigned int ZINK_MAX_INFLIGHT_BATCHES = 3;
 
 void
 debug_describe_zink_batch_state(char *buf, const struct zink_batch_state *ptr)
@@ -314,6 +315,10 @@ zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs
    unsigned num_mfences = util_dynarray_num_elements(&bs->fence.mfences, void *);
    struct zink_tc_fence **mfence = bs->fence.mfences.data;
    for (unsigned i = 0; i < num_mfences; i++) {
+      if (!mfence[i]) {
+         mesa_loge("ZINK: NULL mfence at index %u/%u", i, num_mfences);
+         continue;
+      }
       mfence[i]->fence = NULL;
    }
    util_dynarray_fini(&bs->fence.mfences);
@@ -794,8 +799,12 @@ zink_end_batch(struct zink_context *ctx)
          bs = ctx->batch_states;
          struct zink_fence *fence = &bs->fence;
          /* once an incomplete state is reached, no more will be complete */
-         if (!zink_check_batch_completion(ctx, fence->batch_id))
-            break;
+         if (!zink_check_batch_completion(ctx, fence->batch_id)) {
+            if (!ctx->oom_stall) {
+               break;
+            }
+            zink_screen_timeline_wait(screen, fence->batch_id, OS_TIMEOUT_INFINITE);
+         }
 
          pop_batch_state(ctx);
          zink_reset_batch_state(ctx, bs);
@@ -960,10 +969,11 @@ ALWAYS_INLINE static void
 check_oom_flush(struct zink_context *ctx)
 {
    const VkDeviceSize resource_size = ctx->bs->resource_size;
-   if (resource_size >= zink_screen(ctx->base.screen)->clamp_video_mem) {
-       ctx->oom_flush = true;
-       ctx->oom_stall = true;
-    }
+   if (resource_size >= zink_screen(ctx->base.screen)->clamp_video_mem ||
+      ctx->batch_states_count >= ZINK_MAX_INFLIGHT_BATCHES) {
+      ctx->oom_flush = true;
+      ctx->oom_stall = true;
+   }
 }
 
 /* this adds a ref (batch tracking) */
