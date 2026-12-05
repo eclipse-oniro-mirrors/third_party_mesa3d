@@ -1402,6 +1402,8 @@ struct zink_screen {
    uint32_t last_finished;
    VkSemaphore sem;
    VkFence fence;
+   VkFence implicit_sync_fences[2]; /* fence pool for implicit_sync path */
+   uint32_t implicit_sync_fence_idx;
    struct util_queue flush_queue;
    simple_mtx_t copy_context_lock;
    struct zink_context *copy_context;
@@ -1558,6 +1560,7 @@ struct zink_screen {
       bool can_2d_view_sparse;
       bool general_depth_layout;
       bool general_layout;
+      bool is_vhost_device_gpu; /* true when running inside vhost-device-gpu (VM rendering path) */
       unsigned z16_unscaled_bias;
       unsigned z24_unscaled_bias;
    } driver_workarounds;

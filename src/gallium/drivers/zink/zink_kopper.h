@@ -66,6 +66,7 @@ struct kopper_swapchain {
    struct util_queue_fence present_fence;
    struct zink_batch_usage *batch_uses;
    struct kopper_swapchain_image *images;
+   uint32_t present_generation; /* MAILBOX: incremented on each queued present; stale frames have older generation */
 };
 
 enum kopper_type {
@@ -112,7 +113,9 @@ struct zink_kopper_present_info {
    struct kopper_swapchain *swapchain;
    struct zink_resource *res;
    VkSemaphore sem;
+   uint32_t generation; /* swapchain generation when this present was queued */
    bool indefinite_acquire;
+   bool skip; /* MAILBOX: if true, this present is stale — skip GPU wait, present immediately */
 };
 
 struct zink_context;

@@ -249,6 +249,7 @@ zink_resource_destroy(struct pipe_screen *pscreen,
 {
    struct zink_screen *screen = zink_screen(pscreen);
    struct zink_resource *res = zink_resource(pres);
+
    /* prevent double-free when unrefing internal surfaces */
    res->base.b.reference.count = 999;
    if (pres->target == PIPE_BUFFER) {
@@ -2424,8 +2425,9 @@ overwrite:
 
    /* Host visible buffer also need to check completion when set PIPE_MAP_UNSYNCHRONIZED flags */
    bool host_visible_completed = true;
-   if ((usage & PIPE_MAP_UNSYNCHRONIZED) && res->obj->host_visible)
+   if ((usage & PIPE_MAP_UNSYNCHRONIZED) && res->obj->host_visible && !zink_resource_has_unflushed_usage(res)) {
       host_visible_completed = zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_RW);
+   }
 
    if (!(usage & PIPE_MAP_UNSYNCHRONIZED) || !host_visible_completed) {
       if (usage & PIPE_MAP_WRITE) {
