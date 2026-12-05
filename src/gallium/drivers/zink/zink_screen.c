@@ -3520,6 +3520,11 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
 
    zink_verify_device_extensions(screen);
 
+#if DETECT_OS_OHOS
+   screen->vk_GetNativeBufferPropertiesOHOS = (PFN_vkGetNativeBufferPropertiesOHOS)screen->vk_GetDeviceProcAddr
+      (screen->dev, "vkGetNativeBufferPropertiesOHOS");
+#endif
+
    /* descriptor set indexing is determined by 'compact' descriptor mode:
     * by default, 6 sets are used to provide more granular updating
     * in compact mode, a maximum of 4 sets are used, with like-types combined

@@ -238,6 +238,14 @@ dri_create_image(struct dri_screen *screen,
                  const unsigned _count,
                  unsigned int use,
                  void *loaderPrivate);
+PUBLIC struct dri_image *
+dri2_create_image_from_native_buffer(struct dri_screen *screen,
+                 int width, int height,
+                 int format,
+                 const uint64_t *modifiers,
+                 const unsigned _count,
+                 unsigned int use,
+                 void *buffer);
 PUBLIC GLboolean
 dri2_query_image(struct dri_image *image, int attrib, int *value);
 PUBLIC struct dri_image *

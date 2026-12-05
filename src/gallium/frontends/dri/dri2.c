@@ -1161,6 +1161,106 @@ dri_create_image(struct dri_screen *screen,
    return img;
 }
 
+struct dri_image *
+dri2_create_image_from_native_buffer(struct dri_screen *screen,
+                        int width, int height,
+                        int format,
+                        const uint64_t *modifiers,
+                        const unsigned _count,
+                        unsigned int use,
+                        void *buffer)
+{
+   const struct dri2_format_mapping *map = dri2_get_mapping_by_format(format);
+   struct pipe_screen *pscreen = screen->base.screen;
+   struct dri_image *img;
+   struct pipe_resource templ;
+   unsigned tex_usage = 0;
+   unsigned count = _count;
+
+   if (!buffer || !map) {
+      return NULL;
+   }
+
+   if (!pscreen->resource_create_with_modifiers && count > 0) {
+      return NULL;
+   }
+
+   if (pscreen->is_format_supported(pscreen, map->pipe_format, screen->target,
+                                    0, 0, PIPE_BIND_RENDER_TARGET)) {
+      tex_usage |= PIPE_BIND_RENDER_TARGET;
+   }
+   if (pscreen->is_format_supported(pscreen, map->pipe_format, screen->target,
+                                    0, 0, PIPE_BIND_SAMPLER_VIEW)) {
+      tex_usage |= PIPE_BIND_SAMPLER_VIEW;
+   }
+
+   if (!tex_usage) {
+      return NULL;
+   }
+
+   if (use & __DRI_IMAGE_USE_SCANOUT)
+      tex_usage |= PIPE_BIND_SCANOUT;
+   if (use & __DRI_IMAGE_USE_SHARE)
+      tex_usage |= PIPE_BIND_SHARED;
+   if (use & __DRI_IMAGE_USE_LINEAR)
+      tex_usage |= PIPE_BIND_LINEAR;
+   if (use & __DRI_IMAGE_USE_CURSOR) {
+      if (width != 64 || height != 64)
+         return NULL;
+      tex_usage |= PIPE_BIND_CURSOR;
+   }
+   if (use & __DRI_IMAGE_USE_PROTECTED)
+      tex_usage |= PIPE_BIND_PROTECTED;
+   if (use & __DRI_IMAGE_USE_PRIME_BUFFER)
+      tex_usage |= PIPE_BIND_PRIME_BLIT_DST;
+   if (use & __DRI_IMAGE_USE_FRONT_RENDERING)
+      tex_usage |= PIPE_BIND_USE_FRONT_RENDERING;
+
+   img = CALLOC_STRUCT(dri_image);
+   if (!img)
+      return NULL;
+   
+   memset(&templ, 0, sizeof(templ));
+   templ.bind = tex_usage;
+   templ.format = map->pipe_format;
+   templ.target = PIPE_TEXTURE_2D;
+   templ.last_level = 0;
+   templ.width0 = width;
+   templ.height0 = height;
+   templ.depth0 = 1;
+   templ.array_size = 1;
+   templ.is_native_buffer = true;
+   templ.buffer = buffer;
+
+   if (modifiers) {
+      img->texture =
+         screen->base.screen
+            ->resource_create_with_modifiers(screen->base.screen,
+                                             &templ,
+                                             modifiers,
+                                             count);
+   } else {
+      img->texture =
+         screen->base.screen->resource_create(screen->base.screen, &templ);
+   }
+   if (!img->texture) {
+      FREE(img);
+      return NULL;
+   }
+
+   img->level = 0;
+   img->layer = 0;
+   img->dri_format = format;
+   img->dri_fourcc = map->dri_fourcc;
+   img->dri_components = 0;
+   img->use = use;
+   img->in_fence_fd = -1;
+
+   img->loader_private = buffer;
+   img->screen = screen;
+   return img;
+}                        
+
 static bool
 dri2_query_image_common(struct dri_image *image, int attrib, int *value)
 {

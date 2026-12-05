@@ -609,6 +609,10 @@ struct pipe_resource
     * screen::get_driver_pipe_screen instead if it's non-NULL.
     */
    struct pipe_screen *screen; /**< screen that this texture belongs to */
+
+   /* For platform native buffer. */
+   bool is_native_buffer;
+   void *buffer;
 };
 
 /**

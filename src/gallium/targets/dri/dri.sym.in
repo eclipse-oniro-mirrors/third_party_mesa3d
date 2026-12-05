@@ -46,6 +46,7 @@
 		dri2_destroy_image;
 		dri2_create_from_texture;
 		dri_create_image;
+		dri2_create_image_from_native_buffer;
 		dri2_query_image;
 		dri2_dup_image;
 		dri2_validate_usage;

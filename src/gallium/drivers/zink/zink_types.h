@@ -28,7 +28,9 @@
 #define ZINK_TYPES_H
 
 #include <vulkan/vulkan_core.h>
-
+#if DETECT_OS_OHOS
+#include <vulkan/vulkan_ohos.h>
+#endif
 #include "compiler/nir/nir.h"
 
 #include "pipe/p_context.h"
@@ -1391,7 +1393,9 @@ struct zink_screen {
    struct util_dl_library *loader_lib;
    PFN_vkGetInstanceProcAddr vk_GetInstanceProcAddr;
    PFN_vkGetDeviceProcAddr vk_GetDeviceProcAddr;
-
+#if DETECT_OS_OHOS
+   PFN_vkGetNativeBufferPropertiesOHOS vk_GetNativeBufferPropertiesOHOS;
+#endif
    bool threaded;
    bool threaded_submit;
    bool is_cpu;

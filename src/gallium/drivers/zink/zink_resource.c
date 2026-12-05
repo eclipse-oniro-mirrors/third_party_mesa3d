@@ -65,6 +65,10 @@
 #include "MoltenVK/mvk_config.h"
 #endif /* __APPLE__ */
 
+#if DETECT_OS_OHOS
+#include <vulkan/vulkan_ohos.h>
+#endif
+
 #define ZINK_EXTERNAL_MEMORY_HANDLE 999
 
 
@@ -963,6 +967,16 @@ allocate_bo(struct zink_screen *screen, const struct pipe_resource *templ,
          heap = zink_heap_from_domain_flags(alloc_info->flags & ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, alloc_info->aflags);
    }
 
+#if DETECT_OS_OHOS
+   VkImportNativeBufferInfoOHOS nbImportInfo;
+   if (templ->is_native_buffer && templ->buffer) {
+      nbImportInfo.sType = VK_STRUCTURE_TYPE_IMPORT_NATIVE_BUFFER_INFO_OHOS;
+      nbImportInfo.pNext = NULL;
+      nbImportInfo.buffer = (struct OH_NativeBuffer*)templ->buffer;
+      mai.pNext = &nbImportInfo;
+   }
+#endif
+
    VkMemoryDedicatedAllocateInfo ded_alloc_info = {
       .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
       .pNext = mai.pNext,
@@ -1323,6 +1337,9 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
    VkExternalMemoryImageCreateInfo emici;
    VkImageDrmFormatModifierExplicitCreateInfoEXT idfmeci;
    VkImageDrmFormatModifierListCreateInfoEXT idfmlci;
+#if DETECT_OS_OHOS
+   VkExternalFormatOHOS externalFormat;
+#endif
    VkSubresourceLayout plane_layouts[4];
    VkSubresourceLayout plane_layout = {
       .offset = alloc_info->whandle ? alloc_info->whandle->offset : 0,
@@ -1333,6 +1350,7 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
    };
 
    obj->render_target = (ici.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
+   bool from_native_buffer = (templ->is_native_buffer && templ->buffer);
 
    if (ici.tiling == VK_IMAGE_TILING_OPTIMAL) {
       alloc_info->external &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -1380,6 +1398,34 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
       emici.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
       emici.pNext = ici.pNext;
       emici.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+      ici.pNext = &emici;
+   } else if (from_native_buffer) {
+      emici.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+      emici.pNext = ici.pNext;
+#if DETECT_OS_OHOS
+      /* Acquire OH_NativeBuffer properties */
+      VkNativeBufferFormatPropertiesOHOS nbFormatProps;
+      nbFormatProps.sType = VK_STRUCTURE_TYPE_NATIVE_BUFFER_FORMAT_PROPERTIES_OHOS;
+      nbFormatProps.pNext = NULL;
+
+      VkNativeBufferPropertiesOHOS nbProps;
+      nbProps.sType = VK_STRUCTURE_TYPE_NATIVE_BUFFER_PROPERTIES_OHOS;
+      nbProps.pNext = &nbFormatProps;
+      if (screen->vk_GetNativeBufferPropertiesOHOS) {
+         screen->vk_GetNativeBufferPropertiesOHOS(screen->dev, (struct OH_NativeBuffer*)templ->buffer, &nbProps);
+      }
+
+      externalFormat.sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_OHOS;
+      externalFormat.pNext = (void*)ici.pNext;
+      externalFormat.externalFormat = (nbFormatProps.format == VK_FORMAT_UNDEFINED) ? nbFormatProps.externalFormat : 0;
+
+      emici.pNext = &externalFormat;
+      emici.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OHOS_NATIVE_BUFFER_BIT_OHOS;
+
+      reqs.size = nbProps.allocationSize;
+      reqs.memoryTypeBits = nbProps.memoryTypeBits;
+      reqs.alignment = 0;
+#endif
       ici.pNext = &emici;
    }
 
@@ -1440,7 +1486,8 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
       assert(num_dmabuf_planes <= 4);
    }
 
-   alloc_info->need_dedicated = get_image_memory_requirement(screen, obj, num_planes, &reqs);
+   alloc_info->need_dedicated = from_native_buffer ? true :
+      get_image_memory_requirement(screen, obj, num_planes, &reqs);
    if (templ->usage == PIPE_USAGE_STAGING && ici.tiling == VK_IMAGE_TILING_LINEAR)
       alloc_info->flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
    else
