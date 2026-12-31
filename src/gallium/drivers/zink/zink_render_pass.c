@@ -34,6 +34,7 @@
 #include "util/u_memory.h"
 #include "util/u_string.h"
 #include "util/u_blitter.h"
+#include "util/u_framebuffer.h"
 
 static VkAttachmentLoadOp
 get_rt_loadop(const struct zink_rt_attrib *rt, bool clear)
@@ -363,7 +364,7 @@ zink_init_zs_attachment(struct zink_context *ctx, struct zink_rt_attrib *rt)
    struct zink_framebuffer_clear *fb_clear = &ctx->fb_clears[PIPE_MAX_COLOR_BUFS];
    struct zink_surface *transient = zink_transient_surface(fb->zsbuf);
    rt->format = zsbuf->format;
-   rt->samples = MAX3(transient ? transient->base.nr_samples : 0, fb->zsbuf->texture->nr_samples, 1);
+   rt->samples = MAX3(transient ? transient->base.texture->nr_samples : 0, fb->zsbuf->texture->nr_samples, 1);
    rt->clear_color = zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) &&
                                          !zink_fb_clear_first_needs_explicit(fb_clear) &&
                                          (zink_fb_clear_element(fb_clear, 0)->zs.bits & PIPE_CLEAR_DEPTH);
@@ -393,7 +394,7 @@ zink_tc_init_zs_attachment(struct zink_context *ctx, const struct tc_renderpass_
    struct zink_framebuffer_clear *fb_clear = &ctx->fb_clears[PIPE_MAX_COLOR_BUFS];
    struct zink_surface *transient = zink_transient_surface(fb->zsbuf);
    rt->format = zsbuf->format;
-   rt->samples = MAX3(transient ? transient->base.nr_samples : 0, fb->zsbuf->texture->nr_samples, 1);
+   rt->samples = MAX3(transient ? transient->base.texture->nr_samples : 0, fb->zsbuf->texture->nr_samples, 1);
    rt->clear_color = zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) &&
                                          !zink_fb_clear_first_needs_explicit(fb_clear) &&
                                          (zink_fb_clear_element(fb_clear, 0)->zs.bits & PIPE_CLEAR_DEPTH);
@@ -414,7 +415,7 @@ zink_init_color_attachment(struct zink_context *ctx, unsigned i, struct zink_rt_
       struct zink_surface *surf = zink_csurface(psurf);
       struct zink_surface *transient = zink_transient_surface(psurf);
       rt->format = surf->info.format[0];
-      rt->samples = MAX3(transient ? transient->base.nr_samples : 0, psurf->texture->nr_samples, 1);
+      rt->samples = MAX3(transient ? transient->base.texture->nr_samples : 0, psurf->texture->nr_samples, 1);
       rt->clear_color = zink_fb_clear_enabled(ctx, i) && !zink_fb_clear_first_needs_explicit(&ctx->fb_clears[i]);
       rt->invalid = !zink_resource(psurf->texture)->valid;
       rt->fbfetch = (ctx->fbfetch_outputs & BITFIELD_BIT(i)) > 0;
@@ -435,7 +436,7 @@ zink_tc_init_color_attachment(struct zink_context *ctx, const struct tc_renderpa
       struct zink_surface *surf = zink_csurface(psurf);
       struct zink_surface *transient = zink_transient_surface(psurf);
       rt->format = surf->info.format[0];
-      rt->samples = MAX3(transient ? transient->base.nr_samples : 0, psurf->texture->nr_samples, 1);
+      rt->samples = MAX3(transient ? transient->base.texture->nr_samples : 0, psurf->texture->nr_samples, 1);
       rt->clear_color = zink_fb_clear_enabled(ctx, i) && !zink_fb_clear_first_needs_explicit(&ctx->fb_clears[i]);
       rt->invalid = !zink_resource(psurf->texture)->valid;
       rt->fbfetch = (info->cbuf_fbfetch & BITFIELD_BIT(i)) > 0;
@@ -787,6 +788,13 @@ zink_render_msaa_expand(struct zink_context *ctx, uint32_t msaa_expand_mask)
 
       util_blitter_default_src_texture(ctx->blitter, &src_templ, src, ctx->fb_state.cbufs[i]->u.tex.level);
       src_view = ctx->base.create_sampler_view(&ctx->base, src, &src_templ);
+      if (!src_view) {
+         csurf->transient_init = true;
+         continue;
+      }
+
+      struct pipe_framebuffer_state saved_fb_state = {0};
+      util_copy_framebuffer_state(&saved_fb_state, &ctx->fb_state);
 
       zink_blit_begin(ctx, ZINK_BLIT_SAVE_FB | ZINK_BLIT_SAVE_FS | ZINK_BLIT_SAVE_TEXTURES);
       ctx->blitting = false;
@@ -795,16 +803,26 @@ zink_render_msaa_expand(struct zink_context *ctx, uint32_t msaa_expand_mask)
       unsigned clear_mask = i == PIPE_MAX_COLOR_BUFS ?
                               (BITFIELD_MASK(PIPE_MAX_COLOR_BUFS) << 2) :
                               (PIPE_CLEAR_DEPTHSTENCIL | ((BITFIELD_MASK(PIPE_MAX_COLOR_BUFS) & ~BITFIELD_BIT(i)) << 2));
-      unsigned clears_enabled = ctx->clears_enabled & clear_mask;
-      unsigned rp_clears_enabled = ctx->rp_clears_enabled & clear_mask;
-      ctx->clears_enabled &= ~clear_mask;
-      ctx->rp_clears_enabled &= ~clear_mask;
+      unsigned all_clear_mask = clear_mask | (i == PIPE_MAX_COLOR_BUFS ?
+                                              PIPE_CLEAR_DEPTHSTENCIL :
+                                              (PIPE_CLEAR_COLOR0 << i));
+      unsigned clears_enabled = ctx->clears_enabled & all_clear_mask;
+      unsigned rp_clears_enabled = ctx->rp_clears_enabled & all_clear_mask;
+      ctx->clears_enabled &= ~all_clear_mask;
+      ctx->rp_clears_enabled &= ~all_clear_mask;
       util_blitter_blit_generic(ctx->blitter, dst_view, &dstbox,
                                  src_view, &dstbox, ctx->fb_state.width, ctx->fb_state.height,
                                  PIPE_MASK_RGBAZS, PIPE_TEX_FILTER_NEAREST, NULL,
                                  false, false, 0, NULL);
-      ctx->clears_enabled = clears_enabled;
-      ctx->rp_clears_enabled = rp_clears_enabled;
+      if (ctx->in_rp) {
+         zink_batch_no_rp_safe(ctx);
+      }
+      ctx->rp_changed = true;
+      ctx->base.set_framebuffer_state(&ctx->base, &saved_fb_state);
+      util_unreference_framebuffer_state(&saved_fb_state);
+      ctx->rp_tc_info_updated = true;
+      ctx->clears_enabled |= clears_enabled;
+      ctx->rp_clears_enabled |= rp_clears_enabled;
       ctx->blitting = false;
       if (blitting) {
          zink_blit_barriers(ctx, NULL, zink_resource(dst_view->texture), true);
@@ -824,18 +842,13 @@ zink_begin_render_pass(struct zink_context *ctx)
       return 0;
 
    if (ctx->framebuffer->rp->state.msaa_expand_mask) {
-      uint32_t rp_state = ctx->gfx_pipeline_state.rp_state;
-      struct zink_render_pass *rp = ctx->gfx_pipeline_state.render_pass;
-      struct zink_framebuffer *fb = ctx->framebuffer;
-
       zink_render_msaa_expand(ctx, ctx->framebuffer->rp->state.msaa_expand_mask);
-      ctx->rp_layout_changed = ctx->rp_loadop_changed = false;
-      ctx->fb_changed = ctx->rp_changed = false;
-      ctx->gfx_pipeline_state.rp_state = rp_state;
-      ctx->gfx_pipeline_state.render_pass = rp;
-      /* manually re-set fb: depth buffer may have been eliminated */
-      ctx->framebuffer = fb;
-      ctx->framebuffer->rp = rp;
+     if (ctx->rp_tc_info_updated) {
+         update_tc_info(ctx);
+         ctx->rp_tc_info_updated = false;
+      }
+      ctx->fb_changed = ctx->rp_changed = true;
+      setup_framebuffer(ctx);
    }
    assert(ctx->gfx_pipeline_state.render_pass);
    return begin_render_pass(ctx);
@@ -849,8 +862,15 @@ zink_end_render_pass(struct zink_context *ctx)
 
       for (unsigned i = 0; i < ctx->fb_state.nr_cbufs; i++) {
          struct zink_ctx_surface *csurf = (struct zink_ctx_surface*)ctx->fb_state.cbufs[i];
-         if (csurf)
-            csurf->transient_init = true;
+         if (csurf) {
+            csurf->transient_init = false;
+         }
+      }
+      if (ctx->fb_state.zsbuf) {
+         struct zink_ctx_surface *csurf = (struct zink_ctx_surface*)ctx->fb_state.zsbuf;
+         if (csurf) {
+            csurf->transient_init = false;
+         }
       }
    }
    ctx->in_rp = false;

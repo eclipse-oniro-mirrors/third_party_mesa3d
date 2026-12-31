@@ -9,7 +9,7 @@
 #include "egl_dri2.h"
 #include "kopper_interface.h"
 
-#include "display_type.h"
+#include "native_buffer.h"
 #include "external_window.h"
 
 static _EGLSurface *
@@ -103,6 +103,78 @@ ohos_create_pbuffer_surface(_EGLDisplay *disp, _EGLConfig *conf,
    return ohos_create_surface(disp, EGL_PBUFFER_BIT, conf, NULL, attrib_list);
 }
 
+static int
+ohos_pipe_format_from_native_buffer(int native_format)
+{
+   switch (native_format) {
+      case NATIVEBUFFER_PIXEL_FMT_RGB_565:      return PIPE_FORMAT_B5G6R5_UNORM;
+      case NATIVEBUFFER_PIXEL_FMT_RGBA_8888:    return PIPE_FORMAT_RGBA8888_UNORM;
+      case NATIVEBUFFER_PIXEL_FMT_RGBX_8888:    return PIPE_FORMAT_RGBX8888_UNORM;
+      case NATIVEBUFFER_PIXEL_FMT_BGRA_8888:    return PIPE_FORMAT_BGRA8888_UNORM;
+      case NATIVEBUFFER_PIXEL_FMT_RGBA_1010102: return PIPE_FORMAT_R10G10B10A2_UNORM;
+      case NATIVEBUFFER_PIXEL_FMT_RGBA16_FLOAT: return PIPE_FORMAT_R16G16B16A16_FLOAT;
+      default:                                  return PIPE_FORMAT_NONE;
+   }
+}
+
+static _EGLImage *
+ohos_create_image_from_native_buffer(_EGLDisplay *disp, _EGLContext *ctx,
+                           OH_NativeBuffer *buffer)
+{
+   if (ctx != NULL) {
+      /* From the EGL_OHOS_image_native_buffer spec:
+       *
+       *    if <target> is EGL_NATIVE_BUFFER_OHOS and <ctx> is not
+       *    EGL_NO_CONTEXT, the error EGL_BAD_CONTEXT is generated.
+       */
+      _eglError(EGL_BAD_CONTEXT,
+                "eglCreateEGLImageKHR: for "
+                "EGL_NATIVE_BUFFER_OHOS, the context must be "
+                "EGL_NO_CONTEXT");
+      return NULL;
+   }
+
+   if (!buffer) {
+      _eglError(EGL_BAD_PARAMETER, "eglCreateEGLImageKHR");
+      return NULL;
+   }
+
+   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+   OH_NativeBuffer_Config config;
+   OH_NativeBuffer_GetConfig(buffer, &config);
+
+   int width = config.width;
+   int height = config.height;
+   int format = ohos_pipe_format_from_native_buffer(config.format);
+   if (format <= PIPE_FORMAT_NONE) {
+      _eglError(EGL_BAD_PARAMETER, "No supports native format.");
+      return NULL;
+   }
+
+   struct dri_image *dri_image =
+      dri2_create_image_from_native_buffer(dri2_dpy->dri_screen_render_gpu,
+        width, height, format, NULL, 0, 0, (void*)buffer);
+
+   if (dri_image) {
+      return dri2_create_image_from_dri(disp, dri_image);
+   }
+
+   return NULL;
+}
+
+static _EGLImage *
+ohos_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
+                      EGLClientBuffer buffer, const EGLint *attr_list)
+{
+   switch (target) {
+   case EGL_NATIVE_BUFFER_OHOS:
+      return ohos_create_image_from_native_buffer(
+         disp, ctx, (OH_NativeBuffer *)buffer);
+   default:
+      return dri2_create_image_khr(disp, ctx, target, buffer, attr_list);
+   }
+}                     
+
 static EGLBoolean
 ohos_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
 {
@@ -117,7 +189,7 @@ static const struct dri2_egl_display_vtbl dri2_ohos_display_vtbl = {
    .create_window_surface = ohos_create_window_surface,
    .create_pbuffer_surface = ohos_create_pbuffer_surface,
    .destroy_surface = device_destroy_surface,
-   .create_image = dri2_create_image_khr,
+   .create_image = ohos_create_image_khr,
    .get_dri_drawable = dri2_surface_get_dri_drawable,
    .swap_buffers = ohos_swap_buffers,
 };
@@ -174,11 +246,6 @@ ohos_drawable_info(struct dri_drawable *draw, int *x, int *y, int *w, int *h,
                    void *loaderPrivate)
 {
    struct dri2_egl_surface *dri2_surf = loaderPrivate;
-
-   if (dri2_surf->base.Type == EGL_WINDOW_BIT && dri2_surf->window) {
-      OH_NativeWindow_NativeWindowHandleOpt(dri2_surf->window, GET_BUFFER_GEOMETRY,
-          &dri2_surf->base.Height, &dri2_surf->base.Width);
-   }
 
    *x = *y = 0;
    *w = dri2_surf->base.Width;
@@ -245,20 +312,20 @@ ohos_add_configs_for_visuals(_EGLDisplay *disp)
       int hal_format;
       enum pipe_format pipe_format;
    } visuals[] = {
-      {PIXEL_FMT_RGBA_8888, PIPE_FORMAT_RGBA8888_UNORM},
-      {PIXEL_FMT_RGBX_8888, PIPE_FORMAT_BGRX8888_UNORM},
-      {PIXEL_FMT_RGB_565, PIPE_FORMAT_B5G6R5_UNORM},
+      {NATIVEBUFFER_PIXEL_FMT_RGBA_8888, PIPE_FORMAT_RGBA8888_UNORM},
+      {NATIVEBUFFER_PIXEL_FMT_RGBX_8888, PIPE_FORMAT_RGBX8888_UNORM},
+      {NATIVEBUFFER_PIXEL_FMT_RGB_565, PIPE_FORMAT_B5G6R5_UNORM},
       /* This must be after HAL_PIXEL_FMT_RGBA_8888, we only keep BGRA
        * visual if it turns out RGBA visual is not available.
        */
-      {PIXEL_FMT_BGRA_8888, PIPE_FORMAT_BGRA8888_UNORM},
+      {NATIVEBUFFER_PIXEL_FMT_BGRA_8888, PIPE_FORMAT_BGRA8888_UNORM},
    };
 
    unsigned int format_count[ARRAY_SIZE(visuals)] = {0};
 
    bool has_rgba = false;
    for (int i = 0; i < ARRAY_SIZE(visuals); i++) {
-      if (visuals[i].hal_format == PIXEL_FMT_BGRA_8888 && has_rgba)
+      if (visuals[i].hal_format == NATIVEBUFFER_PIXEL_FMT_BGRA_8888 && has_rgba)
          continue;
       for (int j = 0; dri2_dpy->driver_configs[j]; j++) {
          const struct gl_config *gl_config =
@@ -285,7 +352,7 @@ ohos_add_configs_for_visuals(_EGLDisplay *disp)
             format_count[i]++;
       }
 
-      if (visuals[i].hal_format == PIXEL_FMT_RGBA_8888 && format_count[i])
+      if (visuals[i].hal_format == NATIVEBUFFER_PIXEL_FMT_RGBA_8888 && format_count[i])
          has_rgba = true;
    }
 

@@ -236,6 +236,9 @@ do_create_surface(struct pipe_context *pctx, struct pipe_resource *pres, const s
 {
    /* create a new surface */
    struct zink_surface *surface = create_surface(pctx, pres, templ, ivci, actually);
+   if (!surface) {
+      return NULL;
+   }
    /* only transient surfaces have nr_samples set */
    surface->base.nr_samples = zink_screen(pctx->screen)->info.have_EXT_multisampled_render_to_single_sampled ? templ->nr_samples : 0;
    surface->hash = hash;
@@ -263,6 +266,10 @@ zink_get_surface(struct zink_context *ctx,
        */
       bool actually = !zink_format_needs_mutable(pres->format, templ->format) || (pres->bind & ZINK_BIND_MUTABLE);
       surface = do_create_surface(&ctx->base, pres, templ, ivci, hash, actually);
+      if (!surface) {
+         simple_mtx_unlock(&res->surface_mtx);
+         return NULL;
+      }
       entry = _mesa_hash_table_insert_pre_hashed(&res->surface_cache, hash, &surface->ivci, surface);
       if (!entry) {
          simple_mtx_unlock(&res->surface_mtx);

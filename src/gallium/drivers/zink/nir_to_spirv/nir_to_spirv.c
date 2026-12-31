@@ -1055,6 +1055,8 @@ emit_input(struct ntv_context *ctx, struct nir_variable *var)
       else if (var->data.sample)
          spirv_builder_emit_decoration(&ctx->builder, var_id, SpvDecorationSample);
       emit_interpolation(ctx, var_id, var->data.interpolation);
+      if (var->data.location == VARYING_SLOT_PRIMITIVE_ID)
+         ctx->primitive_id_var = var_id;
    } else if (ctx->stage < MESA_SHADER_FRAGMENT) {
       switch (var->data.location) {
       HANDLE_EMIT_BUILTIN(POS, Position);
@@ -1075,6 +1077,8 @@ emit_input(struct ntv_context *ctx, struct nir_variable *var)
          spirv_builder_emit_location(&ctx->builder, var_id,
                                      var->data.driver_location);
       }
+      if (var->data.location == VARYING_SLOT_PRIMITIVE_ID)
+         ctx->primitive_id_var = var_id;
    }
 
    if (var->data.location_frac)

@@ -763,45 +763,116 @@ kopper_present(void *data, void *gdata, int thread_idx)
    VkResult error = VK_SUCCESS;
    cpi->info.pResults = &error;
 
+   bool use_mailbox_skip = (screen->info.driver_props.driverID == VK_DRIVER_ID_ARM_PROPRIETARY &&
+                           screen->driver_workarounds.implicit_sync &&
+                           screen->driver_workarounds.is_vhost_device_gpu &&
+                           cdt->present_mode == VK_PRESENT_MODE_MAILBOX_KHR);
+
+   if (use_mailbox_skip) {
+      /* Generation-based skip detection: if the swapchain's current generation
+       * is higher than ours, a newer present was queued after us — we're stale.
+       * Stale frames still go through QueueSubmit to consume the render semaphore
+       * (binary semaphore must be waited-on before reuse), but skip
+       * QueuePresentKHR to avoid wasting presentation engine work.
+       */
+      if (cpi->generation != 0 &&
+          cpi->generation != p_atomic_read(&swapchain->present_generation)) {
+         cpi->skip = true;
+      }
+   }
+
    simple_mtx_lock(&screen->queue_lock);
    if (screen->driver_workarounds.implicit_sync && cdt->type != KOPPER_WIN32) {
-      if (!screen->fence) {
-         VkFenceCreateInfo fci = {0};
-         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-         VKSCR(CreateFence)(screen->dev, &fci, NULL, &screen->fence);
+      if (use_mailbox_skip) {
+         /* Non-blocking fence pool path for VM + ARM proprietary + MAILBOX.
+          * 2 fences alternate; GetFenceStatus on the fence from 2 frames ago
+          * rate-limits outstanding submissions. Present without waiting for
+          * the current fence — OHOS driver handles GPU-side sync internally.
+          */
+         uint32_t idx = screen->implicit_sync_fence_idx;
+         screen->implicit_sync_fence_idx = (idx + 1) % ARRAY_SIZE(screen->implicit_sync_fences);
+         VkFence fence = screen->implicit_sync_fences[idx];
+         if (fence == VK_NULL_HANDLE) {
+            VkFenceCreateInfo fci = {0};
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            VKSCR(CreateFence)(screen->dev, &fci, NULL, &fence);
+            screen->implicit_sync_fences[idx] = fence;
+         }
+ 
+         VkResult fence_status = VKSCR(GetFenceStatus)(screen->dev, fence);
+         if (fence_status == VK_NOT_READY) {
+            simple_mtx_unlock(&screen->queue_lock);
+            VKSCR(WaitForFences)(screen->dev, 1, &fence, VK_TRUE, UINT64_MAX);
+            simple_mtx_lock(&screen->queue_lock);
+         }
+         VKSCR(ResetFences)(screen->dev, 1, &fence);
+ 
+         VkSubmitInfo si = {0};
+         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+         si.waitSemaphoreCount = 1;
+         si.pWaitSemaphores = cpi->info.pWaitSemaphores;
+         VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+         si.pWaitDstStageMask = &stages;
+ 
+         error = VKSCR(QueueSubmit)(screen->queue, 1, &si, fence);
+         if (!zink_screen_handle_vkresult(screen, error)) {
+            simple_mtx_unlock(&screen->queue_lock);
+            VKSCR(DestroySemaphore)(screen->dev, cpi->sem, NULL);
+            goto out;
+         }
+         cpi->info.pWaitSemaphores = NULL;
+         cpi->info.waitSemaphoreCount = 0;
+      } else {
+         if (!screen->fence) {
+            VkFenceCreateInfo fci = {0};
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            VKSCR(CreateFence)(screen->dev, &fci, NULL, &screen->fence);
+         }
+         VKSCR(ResetFences)(screen->dev, 1, &screen->fence);
+         VkSubmitInfo si = {0};
+         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+         si.waitSemaphoreCount = 1;
+         si.pWaitSemaphores = cpi->info.pWaitSemaphores;
+         VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+         si.pWaitDstStageMask = &stages;
+ 
+         error = VKSCR(QueueSubmit)(screen->queue, 1, &si, screen->fence);
+         if (!zink_screen_handle_vkresult(screen, error)) {
+            simple_mtx_unlock(&screen->queue_lock);
+            VKSCR(DestroySemaphore)(screen->dev, cpi->sem, NULL);
+            goto out;
+         }
+         error = VKSCR(WaitForFences)(screen->dev, 1, &screen->fence, VK_TRUE, UINT64_MAX);
+         if (!zink_screen_handle_vkresult(screen, error)) {
+            simple_mtx_unlock(&screen->queue_lock);
+            VKSCR(DestroySemaphore)(screen->dev, cpi->sem, NULL);
+            goto out;
+         }
+         cpi->info.pWaitSemaphores = NULL;
+         cpi->info.waitSemaphoreCount = 0;
       }
-      VKSCR(ResetFences)(screen->dev, 1, &screen->fence);
-      VkSubmitInfo si = {0};
-      si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      si.waitSemaphoreCount = 1;
-      si.pWaitSemaphores = cpi->info.pWaitSemaphores;
-      VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-      si.pWaitDstStageMask = &stages;
-
-      error = VKSCR(QueueSubmit)(screen->queue, 1, &si, screen->fence);
-      if (!zink_screen_handle_vkresult(screen, error)) {
-         simple_mtx_unlock(&screen->queue_lock);
-         VKSCR(DestroySemaphore)(screen->dev, cpi->sem, NULL);
-         goto out;
-      }
-      error = VKSCR(WaitForFences)(screen->dev, 1, &screen->fence, VK_TRUE, UINT64_MAX);
-      if (!zink_screen_handle_vkresult(screen, error)) {
-         simple_mtx_unlock(&screen->queue_lock);
-         VKSCR(DestroySemaphore)(screen->dev, cpi->sem, NULL);
-         goto out;
-      }
-      cpi->info.pWaitSemaphores = NULL;
-      cpi->info.waitSemaphoreCount = 0;
    }
-   VkResult error2 = VKSCR(QueuePresentKHR)(screen->queue, &cpi->info);
+
+   /* Stale frames skip QueuePresentKHR; the render semaphore was already
+    * consumed by QueueSubmit above, so it can be safely recycled.
+    */
+   VkResult error2 = VK_SUCCESS;
+   if (!cpi->skip) {
+      error2 = VKSCR(QueuePresentKHR)(screen->queue, &cpi->info);
+   }
    zink_screen_debug_marker_end(screen, screen->frame_marker_emitted);
    zink_screen_debug_marker_begin(screen, "frame");
    simple_mtx_unlock(&screen->queue_lock);
-   swapchain->last_present = cpi->image;
-   if (cpi->indefinite_acquire)
+   if (!cpi->skip) {
+      swapchain->last_present = cpi->image;
+   }
+   if (cpi->indefinite_acquire) {
       p_atomic_dec(&swapchain->num_acquires);
-   if (error2 == VK_SUBOPTIMAL_KHR && cdt->swapchain == swapchain)
+   }
+   if (!cpi->skip && error2 == VK_SUBOPTIMAL_KHR && cdt->swapchain == swapchain) {
       cpi->res->obj->new_dt = true;
+   }
 
    /* it's illegal to destroy semaphores if they're in use by a cmdbuf.
     * but what does "in use" actually mean?
@@ -871,7 +942,9 @@ zink_kopper_present_queue(struct zink_screen *screen, struct zink_resource *res,
       mesa_loge("ZINK: failed to allocate cpi!");
       return;
    }
-      
+
+   cpi->skip = false;
+   cpi->generation = 0;
    cpi->sem = res->obj->present;
    cpi->res = res;
    cpi->swapchain = cdt->swapchain;
@@ -928,6 +1001,19 @@ zink_kopper_present_queue(struct zink_screen *screen, struct zink_resource *res,
       }
    }
    if (cdt->async) {
+      /* Both submit and present run on the flush_queue thread.
+       * FIFO ordering of the single-threaded flush_queue guarantees
+       * that the submit job completes before the present job executes.
+       */
+      bool use_mailbox_skip = (screen->info.driver_props.driverID == VK_DRIVER_ID_ARM_PROPRIETARY &&
+                              screen->driver_workarounds.implicit_sync &&
+                              screen->driver_workarounds.is_vhost_device_gpu &&
+                              cdt->present_mode == VK_PRESENT_MODE_MAILBOX_KHR);
+      if (use_mailbox_skip) {
+         cpi->generation = p_atomic_inc_return(&cdt->swapchain->present_generation);
+      } else {
+         cpi->generation = 0;
+      }
       p_atomic_inc(&cpi->swapchain->async_presents);
       struct pipe_resource *pres = NULL;
       pipe_resource_reference(&pres, &res->base.b);

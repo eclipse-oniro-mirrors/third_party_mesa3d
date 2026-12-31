@@ -2074,7 +2074,8 @@ texture_error_check( struct gl_context *ctx,
    }
 
    /* additional checks for compressed textures */
-   if (_mesa_is_compressed_format(ctx, internalFormat)) {
+   // if (_mesa_is_compressed_format(ctx, internalFormat)) {
+   if (_mesa_is_format_compressed(texImage->TexFormat)) {
       GLenum err;
       if (!_mesa_target_can_be_compressed(ctx, target, internalFormat, &err)) {
          _mesa_error(ctx, err,
@@ -5417,6 +5418,10 @@ _mesa_ClearTexSubImage(GLuint texture, GLint level,
        zoffset + depth > maxDepth) {
       _mesa_error(ctx, GL_INVALID_OPERATION,
                   "glClearSubTexImage(invalid dimensions)");
+      goto out;
+   }
+
+   if (width == 0 || height == 0 || depth == 0) {
       goto out;
    }
 

@@ -66,7 +66,7 @@
 #define XXH_INLINE_ALL
 #include "util/xxhash.h"
 
-static void
+void
 update_tc_info(struct zink_context *ctx)
 {
    if (ctx->track_renderpasses) {
@@ -1238,7 +1238,9 @@ zink_create_sampler_view(struct pipe_context *pctx, struct pipe_resource *pres,
       assert(ivci.format);
 
       sampler_view->image_view = zink_get_surface(ctx, pres, &templ, &ivci);
-      if (!screen->info.have_EXT_non_seamless_cube_map && viewtype_is_cube(&sampler_view->image_view->ivci)) {
+      if (!sampler_view->image_view) {
+         err = true;
+      } else if (!screen->info.have_EXT_non_seamless_cube_map && viewtype_is_cube(&sampler_view->image_view->ivci)) {
          ivci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
          sampler_view->cube_array = zink_get_surface(ctx, pres, &templ, &ivci);
       } else if (red_depth_sampler_view) {
@@ -1331,9 +1333,9 @@ update_res_bind_count(struct zink_context *ctx, struct zink_resource *res, bool 
    if (decrement) {
       assert(res->bind_count[is_compute]);
       if (!--res->bind_count[is_compute])
-         _mesa_set_remove_key(ctx->need_barriers[is_compute], res);
+        _mesa_set_remove_key(ctx->need_barriers[is_compute], res);
       check_resource_for_batch_ref(ctx, res);
-   } else
+    } else
       res->bind_count[is_compute]++;
 }
 
@@ -1817,7 +1819,7 @@ unbind_shader_image(struct zink_context *ctx, gl_shader_stage stage, unsigned sl
    unbind_shader_image_counts(ctx, res, is_compute, image_view->base.access & PIPE_IMAGE_ACCESS_WRITE);
    if (!res->write_bind_count[is_compute])
       res->barrier_access[stage == MESA_SHADER_COMPUTE] &= ~VK_ACCESS_SHADER_WRITE_BIT;
-   
+
    if (image_view->base.resource->target == PIPE_BUFFER) {
       unbind_buffer_descriptor_stage(res, stage);
       unbind_buffer_descriptor_reads(res, stage == MESA_SHADER_COMPUTE);
@@ -2475,7 +2477,7 @@ zink_make_texture_handle_resident(struct pipe_context *pctx, uint64_t handle, bo
       zero_bindless_descriptor(ctx, handle, is_buffer, false);
       util_dynarray_delete_unordered(&ctx->di.bindless[0].resident, struct zink_bindless_descriptor *, bd);
       update_res_bind_count(ctx, res, false, true);
-      update_res_bind_count(ctx, res, true, true);
+      update_res_bind_count(ctx, res, true, true); 
       res->bindless[0]--;
       unbind_bindless_descriptor(ctx, res);
    }
@@ -2610,7 +2612,7 @@ zink_make_image_handle_resident(struct pipe_context *pctx, uint64_t handle, unsi
       zero_bindless_descriptor(ctx, handle, is_buffer, true);
       util_dynarray_delete_unordered(&ctx->di.bindless[1].resident, struct zink_bindless_descriptor *, bd);
       unbind_shader_image_counts(ctx, res, false, false);
-      unbind_shader_image_counts(ctx, res, true, false);
+      unbind_shader_image_counts(ctx, res, true, false)
       res->bindless[1]--;
       unbind_bindless_descriptor(ctx, res);
    }
@@ -3852,7 +3854,7 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
          if (transient || psurf->nr_samples)
             ctx->transient_attachments |= BITFIELD_BIT(i);
          if (!samples)
-            samples = MAX3(transient ? transient->base.nr_samples : 1, psurf->texture->nr_samples, psurf->nr_samples ? psurf->nr_samples : 1);
+            samples = MAX3(transient ? transient->base.texture->nr_samples : 1, psurf->texture->nr_samples, psurf->nr_samples ? psurf->nr_samples : 1);
          struct zink_resource *res = zink_resource(psurf->texture);
          check_framebuffer_surface_mutable(pctx, psurf);
          if (zink_csurface(psurf)->info.layerCount > layers)
@@ -3886,7 +3888,7 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
       if (transient || psurf->nr_samples)
          ctx->transient_attachments |= BITFIELD_BIT(PIPE_MAX_COLOR_BUFS);
       if (!samples)
-         samples = MAX3(transient ? transient->base.nr_samples : 1, psurf->texture->nr_samples, psurf->nr_samples ? psurf->nr_samples : 1);
+         samples = MAX3(transient ? transient->base.texture->nr_samples : 1, psurf->texture->nr_samples, psurf->nr_samples ? psurf->nr_samples : 1);
       if (zink_csurface(psurf)->info.layerCount > layers)
          ctx->fb_layer_mismatch |= BITFIELD_BIT(PIPE_MAX_COLOR_BUFS);
       zink_resource(psurf->texture)->fb_bind_count++;
@@ -5191,6 +5193,9 @@ zink_context_is_resource_busy(struct pipe_screen *pscreen, struct pipe_resource 
    struct zink_screen *screen = zink_screen(pscreen);
    struct zink_resource *res = zink_resource(pres);
    uint32_t check_usage = 0;
+   if (!res->obj) {
+      return true;
+   }
    if (usage & PIPE_MAP_UNSYNCHRONIZED && (!res->obj->unsync_access || zink_is_swapchain(res)))
       return true;
    if (usage & PIPE_MAP_READ)
@@ -5770,7 +5775,9 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
    ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
    set_foreach(need_barriers, he) {
       struct zink_resource *res = (struct zink_resource *)he->key;
-      if (res->bind_count[is_compute]) {
+      struct pipe_resource *pres = NULL;
+      pipe_resource_reference(&pres, &res->base.b);
+      if (res->obj && res->bind_count[is_compute]) {
          VkPipelineStageFlagBits pipeline = is_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
          if (res->base.b.target == PIPE_BUFFER) {
             zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, res->barrier_access[is_compute], pipeline);
@@ -5799,6 +5806,7 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
             _mesa_set_add_pre_hashed(ctx->need_barriers[is_compute], he->hash, res);
       }
       _mesa_set_remove(need_barriers, he);
+      pipe_resource_reference(&pres, NULL);
       if (!need_barriers->entries)
          break;
    }
